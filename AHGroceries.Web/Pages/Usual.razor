@@ -1,0 +1,348 @@
+﻿@page "/usual"
+@implements IAsyncDisposable
+@using AHGroceries.Web.Models
+@using AHGroceries.Web.Services
+@inject GroceryService GroceryService
+@inject IJSRuntime JS
+
+<PageTitle>Usual Items</PageTitle>
+
+<h1>Usual Items</h1>
+
+<div class="input-bar">
+    <input @bind="newItemName"
+           placeholder="Add frequent item (e.g., Eggs)" />
+
+    <select @bind="newItemCategory">
+        @foreach (var category in categories
+            .OrderBy(category => category, StringComparer.OrdinalIgnoreCase))
+        {
+            <option value="@category">@category</option>
+        }
+    </select>
+
+    <input @bind="newCategory"
+           placeholder="New category" />
+
+    <button class="action-add"
+            @onclick="AddCategoryAsync">
+        Add Category
+    </button>
+
+    <button class="action-save"
+            @onclick="AddUsualItemAsync"
+            disabled="@isSaving">
+        @(isSaving ? "Saving..." : "Save")
+    </button>
+
+    <button class="action-refresh"
+            @onclick="RestoreHiddenItemsAsync"
+            disabled="@isLoading">
+        Refresh
+    </button>
+</div>
+
+@if (isLoading)
+{
+    <p>Loading...</p>
+}
+else if (errorMessage is not null)
+{
+    <p class="error">@errorMessage</p>
+}
+else if (items.Count == 0)
+{
+    <p>No usual items found.</p>
+}
+else
+{
+    @foreach (var group in items.GroupBy(item => item.Category))
+    {
+        <section>
+            <h2>@group.Key</h2>
+
+            @foreach (var item in group
+                .OrderBy(item => item.IsOnList)
+                .ThenBy(item => item.Name))
+            {
+                <div class="grocery-item usual-item-row">
+                    <span>@item.Name</span>
+
+                    <select class="usual-item-category"
+                            value="@item.Category"
+                            @onchange="args => SetUsualItemCategoryAsync(item, args)">
+                        @foreach (var category in categories
+                            .OrderBy(category => category, StringComparer.OrdinalIgnoreCase))
+                        {
+                            <option value="@category">@category</option>
+                        }
+                    </select>
+
+                    <button class="@(item.IsOnList ? "action-on-list" : "action-add")"
+                            @onclick="() => AddUsualItemToListAsync(item)"
+                            disabled="@item.IsOnList">
+                        @(item.IsOnList ? "On List" : "Add to List")
+                    </button>
+
+                    <button class="action-delete"
+                            @onclick="() => DeleteUsualItemAsync(item)">
+                        Delete
+                    </button>
+
+                    <button class="action-hide"
+                            @onclick="() => HideUsualItemAsync(item)">
+                        Hide
+                    </button>
+                </div>
+            }
+        </section>
+    }
+}
+
+@code {
+    private List<UsualItem> items = [];
+    private string newItemName = string.Empty;
+    private string newItemCategory = "Produce";
+    private bool isLoading = true;
+    private bool isSaving;
+    private string? errorMessage;
+
+    private readonly CancellationTokenSource refreshCancellation = new();
+    private Task? refreshTask;
+
+    private readonly List<UsualItem> hiddenItems = [];
+
+    private List<string> categories =
+        GroceryCategories.Defaults.ToList();
+
+    private string newCategory = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadItemsAsync();
+        refreshTask = RefreshLoopAsync();
+    }
+
+    private async Task LoadItemsAsync()
+    {
+        try
+        {
+            isLoading = true;
+            errorMessage = null;
+            var loadedItems = await GroceryService.GetUsualItemsAsync();
+
+            items = loadedItems
+                .Where(item => !hiddenItems.Any(
+                    hidden => hidden.Id == item.Id))
+                .ToList();
+
+            var groceryItems = await GroceryService.GetItemsAsync();
+
+            var activeNames = groceryItems
+                .Where(item => !item.IsPurchased)
+                .Select(item => item.Name.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var item in items)
+            {
+                item.IsOnList = activeNames.Contains(item.Name.Trim());
+            }
+
+            foreach (var category in items
+                .Select(item => item.Category)
+                .Where(category => !string.IsNullOrWhiteSpace(category))
+                .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!categories.Contains(
+                        category,
+                        StringComparer.OrdinalIgnoreCase))
+                {
+                    categories.Add(category);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task AddUsualItemAsync()
+    {
+        if (string.IsNullOrWhiteSpace(newItemName))
+        {
+            return;
+        }
+
+        try
+        {
+            isSaving = true;
+            errorMessage = null;
+
+            await GroceryService.AddUsualItemAsync(
+                newItemName,
+                newItemCategory);
+
+            newItemName = string.Empty;
+            await LoadItemsAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task DeleteUsualItemAsync(UsualItem item)
+    {
+        var confirmed = await JS.InvokeAsync<bool>(
+            "confirm",
+            $"Delete '{item.Name}' from Usual Items?");
+
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            errorMessage = null;
+
+            await GroceryService.DeleteUsualItemAsync(item.Id);
+            items.Remove(item);
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private async Task AddUsualItemToListAsync(UsualItem item)
+    {
+        try
+        {
+            errorMessage = null;
+
+            await GroceryService.AddUsualItemToListAsync(item);
+            item.IsOnList = true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private Task HideUsualItemAsync(UsualItem item)
+    {
+        items.Remove(item);
+        hiddenItems.Add(item);
+
+        return Task.CompletedTask;
+    }
+
+    private async Task RestoreHiddenItemsAsync()
+    {
+        hiddenItems.Clear();
+        await LoadItemsAsync();
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(
+                TimeSpan.FromSeconds(10));
+
+            while (await timer.WaitForNextTickAsync(
+                refreshCancellation.Token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadItemsAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private Task AddCategoryAsync()
+    {
+        var category = newCategory.Trim();
+
+        if (string.IsNullOrWhiteSpace(category))
+        {
+            return Task.CompletedTask;
+        }
+
+        if (!categories.Contains(
+            category,
+            StringComparer.OrdinalIgnoreCase))
+        {
+            categories.Add(category);
+        }
+
+        newItemCategory = category;
+        newCategory = string.Empty;
+
+        return Task.CompletedTask;
+    }
+
+    private async Task SetUsualItemCategoryAsync(
+        UsualItem item,
+        ChangeEventArgs args)
+    {
+        var category = args.Value?.ToString() ?? "General";
+
+        if (string.Equals(
+                item.Category,
+                category,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        try
+        {
+            errorMessage = null;
+
+            item.Category = category;
+
+            await GroceryService.SetUsualItemCategoryAsync(
+                item.Id,
+                category);
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            await LoadItemsAsync();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        refreshCancellation.Cancel();
+
+        if (refreshTask is not null)
+        {
+            try
+            {
+                await refreshTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        refreshCancellation.Dispose();
+    }
+}

@@ -1,0 +1,296 @@
+﻿@page "/store-order"
+@using AHGroceries.Web.Models
+@using AHGroceries.Web.Services
+@inject GroceryService GroceryService
+@inject StoreSelectionState StoreSelectionState
+@inject IJSRuntime JS
+
+<PageTitle>Store Category Order</PageTitle>
+
+<h1>Store Category Order</h1>
+
+<div class="input-bar">
+    <select @bind="storeName">
+        <option value="">Select saved store</option>
+
+        @foreach (var store in stores.OrderBy(
+    store => store,
+    StringComparer.OrdinalIgnoreCase))
+        {
+            <option value="@store">@store</option>
+        }
+    </select>
+
+    <input @bind="storeName"
+           placeholder="New store name" />
+
+    <button class="action-refresh"
+            @onclick="LoadStoreOrderAsync"
+            disabled="@isLoading">
+        Load Store
+    </button>
+
+    <button class="action-save"
+            @onclick="SaveStoreOrderAsync"
+            disabled="@(categories.Count == 0)">
+        Save Store
+    </button>
+</div>
+
+@if (isLoading)
+{
+    <p>Loading...</p>
+}
+else if (errorMessage is not null)
+{
+    <p class="error">@errorMessage</p>
+}
+else if (categories.Count == 0)
+{
+    <p>Enter a store name to configure its category order.</p>
+}
+else
+{
+    <h2>@storeName</h2>
+
+    <div class="store-category-list">
+        @for (var index = 0; index < categories.Count; index++)
+{
+    var categoryIndex = index;
+    var category = categories[index];
+
+            <table class="store-category-table">
+    <tbody>
+        <tr>
+            <td class="store-category-name">
+                @category
+            </td>
+
+            <td>
+                <div class="store-category-controls">
+                    <div class="store-category-actions">
+                        <button class="action-refresh"
+                                @onclick="() => MoveCategoryAsync(categoryIndex, -1)">
+                            ↑
+                        </button>
+
+                        <button class="action-refresh"
+                                @onclick="() => MoveCategoryAsync(categoryIndex, 1)">
+                            ↓
+                        </button>
+                    </div>
+
+                    <button class="action-delete store-category-delete"
+                            @onclick="() => DeleteCategoryAsync(category)">
+                        Delete
+                    </button>
+                </div>
+            </td>
+        </tr>
+    </tbody>
+</table>
+        }
+    </div>
+
+    <button class="action-save"
+            @onclick="SaveStoreOrderAsync"
+            disabled="@(categories.Count == 0)">
+        Save Store
+    </button>
+}
+
+@code {
+    private string storeName = string.Empty;
+    private List<string> categories = [];
+    private bool isLoading;
+    private string? errorMessage;
+    private List<string> stores = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            stores = await GroceryService.GetStoreNamesAsync();
+
+            storeName =
+                StoreSelectionState.SelectedStoreName ?? string.Empty;
+
+            if (!string.IsNullOrWhiteSpace(storeName))
+            {
+                await LoadStoreOrderAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private async Task LoadStoreOrderAsync()
+    {
+        if (string.IsNullOrWhiteSpace(storeName))
+        {
+            errorMessage = "Enter a store name first.";
+            return;
+        }
+
+        try
+        {
+            isLoading = true;
+            errorMessage = null;
+
+            storeName = storeName.Trim();
+
+            var savedOrder =
+                await GroceryService.GetStoreCategoryOrderAsync(storeName);
+
+            var knownCategories = GroceryCategories.Defaults
+                .ToList();
+
+            var groceryItems =
+                await GroceryService.GetItemsAsync();
+
+            var usualItems =
+                await GroceryService.GetUsualItemsAsync();
+
+            knownCategories.AddRange(
+                groceryItems.Select(item => item.Category));
+
+            knownCategories.AddRange(
+                usualItems.Select(item => item.Category));
+
+            var allKnownCategories = knownCategories
+                .Where(category => !string.IsNullOrWhiteSpace(category))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (savedOrder.Count == 0)
+            {
+                categories = allKnownCategories;
+            }
+            else
+            {
+                categories = savedOrder
+                    .OrderBy(item => item.SortOrder)
+                    .Select(item => item.Category)
+                    .ToList();
+            }
+
+            categories.AddRange(
+                allKnownCategories.Where(category =>
+                    !categories.Contains(
+                        category,
+                        StringComparer.OrdinalIgnoreCase)));
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task MoveCategoryAsync(
+        int index,
+        int direction)
+    {
+        var targetIndex = index + direction;
+
+        if (index < 0 ||
+            targetIndex < 0 ||
+            targetIndex >= categories.Count)
+        {
+            return;
+        }
+
+        (categories[index], categories[targetIndex]) =
+            (categories[targetIndex], categories[index]);
+
+        try
+        {
+            errorMessage = null;
+
+            for (var sortOrder = 0;
+                 sortOrder < categories.Count;
+                 sortOrder++)
+            {
+                await GroceryService.SaveStoreCategoryOrderAsync(
+                    storeName,
+                    categories[sortOrder],
+                    sortOrder);
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private async Task SaveStoreOrderAsync()
+    {
+        if (string.IsNullOrWhiteSpace(storeName) ||
+            categories.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            errorMessage = null;
+
+            for (var sortOrder = 0;
+                 sortOrder < categories.Count;
+                 sortOrder++)
+            {
+                await GroceryService.SaveStoreCategoryOrderAsync(
+                    storeName,
+                    categories[sortOrder],
+                    sortOrder);
+            }
+
+            if (!stores.Contains(
+                    storeName,
+                    StringComparer.OrdinalIgnoreCase))
+            {
+                stores.Add(storeName);
+                stores.Sort(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+
+        StoreSelectionState.SelectStore(storeName);
+    }
+
+    private async Task DeleteCategoryAsync(string category)
+    {
+        var confirmed = await JS.InvokeAsync<bool>(
+            "confirm",
+            $"Remove '{category}' from {storeName}'s category order?");
+
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            errorMessage = null;
+
+            await GroceryService.DeleteStoreCategoryOrderAsync(
+                storeName,
+                category);
+
+            categories.Remove(category);
+            await SaveStoreOrderAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+}

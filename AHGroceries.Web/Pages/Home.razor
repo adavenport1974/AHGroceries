@@ -1,0 +1,466 @@
+﻿@page "/"
+@using AHGroceries.Web.Models
+@using AHGroceries.Web.Services
+@inject GroceryService GroceryService
+@inject StoreSelectionState StoreSelectionState
+
+<PageTitle>Andrew & Heather's Groceries</PageTitle>
+
+<h1 class="grocery-title">Andrew & Heather's Groceries</h1>
+
+<div class="input-bar">
+    <input @bind="newItemName"
+           placeholder="Add item (e.g., Milk)" />
+
+    <input @bind="newItemQuantity"
+           type="number"
+           min="1" />
+
+    <button class="action-add"
+            @onclick="AddItemAsync"
+            disabled="@isSaving">
+        @(isSaving ? "Adding..." : "Add")
+    </button>
+
+    <button class="action-refresh"
+            @onclick="ClearListAsync"
+            disabled="@isLoading">
+        Refresh
+    </button>
+</div>
+
+@if (isLoading)
+{
+    <p>Loading...</p>
+}
+else if (errorMessage is not null)
+{
+    <p class="error">@errorMessage</p>
+}
+else if (items.Count == 0)
+{
+    <p>No grocery items found.</p>
+}
+else
+{
+    foreach (var category in items
+        .Select(item => item.Category)
+        .Where(category => !string.IsNullOrWhiteSpace(category))
+        .Distinct(StringComparer.OrdinalIgnoreCase))
+    {
+        if (!departmentOrder.Contains(
+            category,
+            StringComparer.OrdinalIgnoreCase))
+        {
+            departmentOrder.Add(category);
+        }
+    }
+
+    @foreach (var group in OrderedGroups)
+    {
+        <section>
+            <div class="department-heading">
+                <h2>@group.Key</h2>
+
+                <button @onclick="() => MoveDepartmentAsync(group.Key, -1)">
+                    ↑
+                </button>
+
+                <button @onclick="() => MoveDepartmentAsync(group.Key, 1)">
+                    ↓
+                </button>
+            </div>
+
+            @foreach (var item in group)
+            {
+                <div class="grocery-item home-grocery-item">
+                    <input type="checkbox"
+                           checked="@item.IsPurchased"
+                           @onchange="args => SetPurchasedAsync(item, args)" />
+
+                    <span class="@(item.IsPurchased ? "purchased" : "")">
+                        @item.Name
+                    </span>
+
+                    <button @onclick="() => ChangeQuantityAsync(item, -1)"
+                            disabled="@(item.Quantity <= 1)">
+                        −
+                    </button>
+
+                    <span>@item.Quantity</span>
+
+                    <button @onclick="() => ChangeQuantityAsync(item, 1)">
+                        +
+                    </button>
+
+                    <button class="action-delete"
+                            @onclick="() => DeleteItemAsync(item)">
+                        Delete
+                    </button>
+
+                    <input value="@item.Category"
+                           @onchange="args => SetCategoryAsync(item, args)"
+                           placeholder="Category" />
+
+                    <button @onclick="() => MoveItemAsync(item, -1)">
+                        ↑
+                    </button>
+
+                    <button @onclick="() => MoveItemAsync(item, 1)">
+                        ↓
+                    </button>
+                </div>
+            }
+        </section>
+    }
+}
+
+@code {
+    private List<GroceryItem> items = [];
+    private string newItemName = string.Empty;
+    private int newItemQuantity = 1;
+    private bool isLoading = true;
+    private bool isSaving;
+    private string? errorMessage;
+    private List<string> departmentOrder = [];
+
+    private readonly CancellationTokenSource refreshCancellation = new();
+    private Task? refreshTask;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDepartmentOrderAsync();
+        await LoadItemsAsync();
+        await LoadSelectedStoreOrderAsync();
+        refreshTask = RefreshLoopAsync();
+    }
+
+    private async Task LoadItemsAsync()
+    {
+        try
+        {
+            isLoading = true;
+            errorMessage = null;
+            items = await GroceryService.GetItemsAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task AddItemAsync()
+    {
+        if (string.IsNullOrWhiteSpace(newItemName))
+        {
+            return;
+        }
+
+        try
+        {
+            isSaving = true;
+            errorMessage = null;
+
+            await GroceryService.AddItemAsync(
+                newItemName,
+                newItemQuantity);
+
+            newItemName = string.Empty;
+            newItemQuantity = 1;
+
+            await LoadItemsAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task SetPurchasedAsync(
+        GroceryItem item,
+        ChangeEventArgs args)
+    {
+        var isPurchased = args.Value is bool value && value;
+
+        try
+        {
+            errorMessage = null;
+            item.IsPurchased = isPurchased;
+
+            await GroceryService.SetPurchasedAsync(
+                item.Id,
+                isPurchased);
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private async Task ChangeQuantityAsync(
+        GroceryItem item,
+        int change)
+    {
+        var newQuantity = Math.Max(1, item.Quantity + change);
+
+        if (newQuantity == item.Quantity)
+        {
+            return;
+        }
+
+        try
+        {
+            errorMessage = null;
+            item.Quantity = newQuantity;
+
+            await GroceryService.SetQuantityAsync(
+                item.Id,
+                newQuantity);
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            await LoadItemsAsync();
+        }
+    }
+
+    private async Task DeleteItemAsync(GroceryItem item)
+    {
+        try
+        {
+            errorMessage = null;
+
+            await GroceryService.DeleteItemAsync(item.Id);
+            items.Remove(item);
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private async Task SetCategoryAsync(
+        GroceryItem item,
+        ChangeEventArgs args)
+    {
+        var category = args.Value?.ToString() ?? "General";
+
+        try
+        {
+            errorMessage = null;
+            item.Category = category;
+
+            await GroceryService.SetCategoryAsync(
+                item.Id,
+                category);
+
+            await LoadItemsAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private async Task LoadDepartmentOrderAsync()
+    {
+        try
+        {
+            var savedOrder =
+                await GroceryService.GetDepartmentOrderAsync();
+
+            departmentOrder = savedOrder
+                .OrderBy(item => item.SortOrder)
+                .Select(item => item.Category)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+    }
+
+    private async Task LoadSelectedStoreOrderAsync()
+    {
+        var storeName = StoreSelectionState.SelectedStoreName;
+
+        if (string.IsNullOrWhiteSpace(storeName))
+        {
+            await LoadDepartmentOrderAsync();
+            return;
+        }
+
+        try
+        {
+            var savedOrder =
+                await GroceryService.GetStoreCategoryOrderAsync(storeName);
+
+            departmentOrder = savedOrder
+                .OrderBy(item => item.SortOrder)
+                .Select(item => item.Category)
+                .ToList();
+
+            if (departmentOrder.Count == 0)
+            {
+                await LoadDepartmentOrderAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            await LoadDepartmentOrderAsync();
+        }
+    }
+
+    private IEnumerable<IGrouping<string, GroceryItem>> OrderedGroups =>
+        items
+            .GroupBy(item => item.Category)
+            .OrderBy(group => GetDepartmentIndex(group.Key))
+            .ThenBy(group => group.Key);
+
+    private int GetDepartmentIndex(string category)
+    {
+        var index = departmentOrder.FindIndex(
+            item => string.Equals(
+                item,
+                category,
+                StringComparison.OrdinalIgnoreCase));
+
+        return index < 0 ? int.MaxValue : index;
+    }
+
+    private async Task MoveDepartmentAsync(
+        string category,
+        int direction)
+    {
+        var currentIndex = departmentOrder.FindIndex(
+            item => string.Equals(
+                item,
+                category,
+                StringComparison.OrdinalIgnoreCase));
+
+        var targetIndex = currentIndex + direction;
+
+        if (currentIndex < 0 ||
+            targetIndex < 0 ||
+            targetIndex >= departmentOrder.Count)
+        {
+            return;
+        }
+
+        (departmentOrder[currentIndex], departmentOrder[targetIndex]) =
+            (departmentOrder[targetIndex], departmentOrder[currentIndex]);
+
+        for (var index = 0; index < departmentOrder.Count; index++)
+        {
+            await GroceryService.SaveDepartmentOrderAsync(
+                departmentOrder[index],
+                index);
+        }
+    }
+
+    private async Task MoveItemAsync(
+        GroceryItem item,
+        int direction)
+    {
+        var currentIndex = items.IndexOf(item);
+        var targetIndex = currentIndex + direction;
+
+        if (currentIndex < 0 ||
+            targetIndex < 0 ||
+            targetIndex >= items.Count)
+        {
+            return;
+        }
+
+        (items[currentIndex], items[targetIndex]) =
+            (items[targetIndex], items[currentIndex]);
+
+        try
+        {
+            errorMessage = null;
+
+            for (var index = 0; index < items.Count; index++)
+            {
+                items[index].SortOrder = index;
+
+                await GroceryService.SetSortOrderAsync(
+                    items[index].Id,
+                    index);
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            await LoadItemsAsync();
+        }
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(
+                TimeSpan.FromSeconds(10));
+
+            while (await timer.WaitForNextTickAsync(
+                refreshCancellation.Token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadItemsAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task ClearListAsync()
+    {
+        try
+        {
+            isLoading = true;
+            errorMessage = null;
+
+            await GroceryService.ClearGroceryListAsync();
+            items.Clear();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        refreshCancellation.Cancel();
+
+        if (refreshTask is not null)
+        {
+            try
+            {
+                await refreshTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        refreshCancellation.Dispose();
+    }
+}
